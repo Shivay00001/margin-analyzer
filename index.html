@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Margin Analyzer — VisionQuantech</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:900px;margin:0 auto;padding:24px 16px;color:#111;line-height:1.5}
+h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin-top:28px}
+p.sub{color:#555;margin:0 0 20px}
+label{display:block;font-weight:600;margin:14px 0 4px}
+input[type=text],input[type=number],input[type=date],textarea,select{width:100%;padding:9px 10px;border:1px solid #bbb;border-radius:6px;font:inherit;box-sizing:border-box}
+textarea{min-height:110px;font-family:ui-monospace,Menlo,monospace;font-size:13px}small{color:#666;font-weight:400}
+button{padding:10px 18px;border:0;border-radius:6px;background:#111;color:#fff;font:inherit;cursor:pointer;margin:12px 8px 0 0}
+button.secondary{background:#eee;color:#111}
+#status{color:#555;margin-top:10px}
+.card{border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:14px 0}
+.err{color:#b00020;white-space:pre-wrap}.note{color:#555;font-size:14px}
+.flag{color:#b00020;font-weight:700}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:14px}
+th,td{border:1px solid #ddd;padding:5px 8px;text-align:left;vertical-align:top}
+th{background:#f5f5f5}pre{background:#f5f5f5;padding:10px;border-radius:6px;overflow:auto;font-size:13px}
+.bar{fill:#2563eb}.bar.low{fill:#b00020}
+</style>
+</head>
+<body>
+<h1>Margin Analyzer</h1>
+<p class="sub">Per-product revenue and direct costs in, gross margin, contribution margin, blended margin and below-floor flags out. No costs are invented — everything comes from the direct costs you enter.</p>
+<form id="f" onsubmit="calc();return false;">
+<label>Products (JSON list) * <small>JSON — each row: product, revenue, direct_cost</small><textarea id="products">[{"product": "Alpha", "revenue": 100000, "direct_cost": 60000}, {"product": "Beta", "revenue": 50000, "direct_cost": 45000}, {"product": "Gamma", "revenue": 20000, "direct_cost": 5000}]</textarea></label>
+<label>Margin floor (%) * <small>Products below this margin are flagged. Your own threshold — change it freely.</small><input type="number" id="floor" value="20" step="0.1"></label>
+<button type="submit">Analyze</button>
+<button type="button" class="secondary" onclick="saveInputs()">Save inputs in browser</button>
+<button type="button" class="secondary" onclick="exportCSV()">Export CSV</button>
+<button type="button" class="secondary" onclick="exportJSON()">Export JSON</button>
+</form>
+<p id="status"></p>
+<div id="out"></div>
+<script>
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function inr(v){return 'Rs.'+Number(v).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2});}
+function pct(v){return v===null||v===undefined?'n/a':(Math.round(v*100)/100)+'%';}
+function analyze(){
+  var products;
+  try{products=JSON.parse(document.getElementById('products').value);}
+  catch(e){throw new Error('Invalid JSON in products: '+e.message);}
+  if(!Array.isArray(products)||!products.length) throw new Error('products must be a non-empty list');
+  var floor=Number(document.getElementById('floor').value);
+  if(isNaN(floor)||floor<-100||floor>100) throw new Error('margin floor must be between -100 and 100');
+  var rows=products.map(function(p,i){
+    if(!p.product||typeof p.product!=='string') throw new Error('products['+i+'].product must be a non-empty string');
+    if(typeof p.revenue!=='number'||p.revenue<0) throw new Error('products['+i+'].revenue must be a number >= 0');
+    if(typeof p.direct_cost!=='number'||p.direct_cost<0) throw new Error('products['+i+'].direct_cost must be a number >= 0');
+    var profit=p.revenue-p.direct_cost;
+    var margin=p.revenue>0?profit/p.revenue*100:null;
+    return {product:p.product,revenue:p.revenue,direct_cost:p.direct_cost,gross_profit:profit,contribution_margin:profit,gross_margin_pct:margin,below_floor:margin!==null&&margin<floor};
+  });
+  rows.sort(function(a,b){if(a.gross_margin_pct===null) return 1;if(b.gross_margin_pct===null) return -1;return b.gross_margin_pct-a.gross_margin_pct;});
+  rows.forEach(function(r,i){r.margin_rank=i+1;});
+  var tr=rows.reduce(function(s,r){return s+r.revenue;},0), tc=rows.reduce(function(s,r){return s+r.direct_cost;},0), tp=tr-tc;
+  var blended=tr>0?tp/tr*100:null;
+  var below=rows.filter(function(r){return r.below_floor;});
+  var wm=rows.filter(function(r){return r.gross_margin_pct!==null;});
+  return {floor:floor,rows:rows,total_revenue:tr,total_direct_cost:tc,total_gross_profit:tp,blended_margin_pct:blended,below_floor_count:below.length,below_floor_products:below.map(function(r){return r.product;}),best:wm.length?wm[0].product:null,worst:wm.length?wm[wm.length-1].product:null};
+}
+function chart(rows){
+  var shown=rows.filter(function(r){return r.gross_margin_pct!==null;});
+  if(!shown.length) return '';
+  var max=Math.max.apply(null,shown.map(function(r){return Math.abs(r.gross_margin_pct);}))||1;
+  var W=860,BH=160,BW=Math.max(8,Math.floor((W-40)/shown.length)-6);
+  var h='<svg width="100%" viewBox="0 0 '+W+' '+(BH+30)+'" role="img" aria-label="Gross margin by product">';
+  shown.forEach(function(r,i){
+    var bh=Math.round(Math.abs(r.gross_margin_pct)/max*BH), x=20+i*(BW+6), y=BH-bh;
+    h+='<rect class="'+(r.below_floor?'bar low':'bar')+'" x="'+x+'" y="'+y+'" width="'+BW+'" height="'+bh+'"><title>'+esc(r.product)+': '+esc(pct(r.gross_margin_pct))+'</title></rect>';
+    h+='<text x="'+(x+BW/2)+'" y="'+(BH+16)+'" font-size="10" text-anchor="middle">'+esc(r.product.slice(0,12))+'</text>';
+  });
+  return h+'</svg>';
+}
+function calc(){
+  var out=document.getElementById('out');
+  try{var r=analyze();}catch(e){out.innerHTML='<p class="err">'+esc(e.message)+'</p>';return;}
+  window._last=r;
+  var h='<div class="card"><h2>Margin analysis — '+r.rows.length+' products</h2>';
+  h+='<p><b>Total revenue:</b> '+inr(r.total_revenue)+' &nbsp;|&nbsp; <b>Total direct cost:</b> '+inr(r.total_direct_cost)+' &nbsp;|&nbsp; <b>Total gross profit:</b> '+inr(r.total_gross_profit)+'</p>';
+  h+='<p><b>Blended margin:</b> '+pct(r.blended_margin_pct)+' &nbsp;|&nbsp; <b>Margin floor:</b> '+r.floor+'% &nbsp;|&nbsp; <b>Below floor:</b> '+(r.below_floor_count?'<span class="flag">'+r.below_floor_count+' — '+esc(r.below_floor_products.join(', '))+'</span>':'none')+'</p>';
+  h+='<p><b>Best margin:</b> '+esc(r.best||'-')+' &nbsp;|&nbsp; <b>Worst margin:</b> '+esc(r.worst||'-')+'</p>';
+  h+=chart(r.rows);
+  h+='<table><tr><th>Rank</th><th>Product</th><th>Revenue</th><th>Direct cost</th><th>Gross profit</th><th>Margin</th><th>Flag</th></tr>';
+  r.rows.forEach(function(p){
+    h+='<tr><td>'+p.margin_rank+'</td><td>'+esc(p.product)+'</td><td>'+inr(p.revenue)+'</td><td>'+inr(p.direct_cost)+'</td><td>'+inr(p.gross_profit)+'</td><td>'+pct(p.gross_margin_pct)+'</td><td>'+(p.below_floor?'<span class="flag">BELOW FLOOR</span>':'')+'</td></tr>';
+  });
+  h+='</table>';
+  h+='<p class="note">Gross margin % = (revenue − direct cost) ÷ revenue × 100. Contribution margin is the same rupee amount (revenue minus direct cost). The margin floor is your own threshold — products below it are flagged for your review, not judged good or bad by this tool. All costs come only from the direct costs you entered.</p></div>';
+  out.innerHTML=h;
+  document.getElementById('status').textContent='Calculated from your inputs. Nothing was sent anywhere.';
+}
+function saveInputs(){
+  try{localStorage.setItem('margin-analyzer-inputs',JSON.stringify({products:document.getElementById('products').value,floor:document.getElementById('floor').value}));document.getElementById('status').textContent='Inputs saved in this browser (localStorage).';}
+  catch(e){document.getElementById('status').textContent='Could not save in this browser: '+e.message;}
+}
+function download(name,content,type){var b=new Blob([content],{type:type});var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;a.click();setTimeout(function(){URL.revokeObjectURL(a.href);},1000);}
+function exportCSV(){
+  var r=window._last; if(!r){document.getElementById('status').textContent='Analyze first, then export.';return;}
+  var lines=['rank,product,revenue,direct_cost,gross_profit,gross_margin_pct,below_floor'];
+  r.rows.forEach(function(p){lines.push([p.margin_rank,'"'+p.product.replace(/"/g,'""')+'"',p.revenue,p.direct_cost,p.gross_profit,p.gross_margin_pct===null?'':p.gross_margin_pct,p.below_floor?'yes':'no'].join(','));});
+  lines.push('');lines.push('total_revenue,'+r.total_revenue);lines.push('total_direct_cost,'+r.total_direct_cost);lines.push('total_gross_profit,'+r.total_gross_profit);lines.push('blended_margin_pct,'+(r.blended_margin_pct===null?'':r.blended_margin_pct));
+  download('margin-analyzer.csv',lines.join('\n'),'text/csv');
+}
+function exportJSON(){
+  var r=window._last; if(!r){document.getElementById('status').textContent='Analyze first, then export.';return;}
+  download('margin-analyzer.json',JSON.stringify(r,null,1),'application/json');
+}
+(function(){
+  try{var s=JSON.parse(localStorage.getItem('margin-analyzer-inputs')||'null');if(s){if(s.products) document.getElementById('products').value=s.products;if(s.floor!==undefined) document.getElementById('floor').value=s.floor;}}catch(e){}
+})();
+</script>
+</body>
+</html>
